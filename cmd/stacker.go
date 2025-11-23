@@ -193,6 +193,99 @@ func runStacker(cmd *cobra.Command, args []string) {
 	}
 }
 
+// - Stack only: basename + .jpg with basename + RAW (one of each per stack)
+// - Never stack: basename + .jpg with basename + .jpg (true duplicates)
+//                basename + .nef with basename + .dng (RAW+RAW)
+// - If there are duplicates (e.g. 2 JPGs, 2 RAWs), create separate stacks for each.
+// - When seperate stacks are created from duplicates, group the ones that are in the same directory.
+func filterStacks(stacks [][]utils.TAsset) [][]utils.TAsset {
+    filtered := make([][]utils.TAsset, 0, len(stacks))
+    for _, stack := range stacks {
+        // Group assets by extension
+        byExt := map[string][]utils.TAsset{}
+        basenames := map[string]bool{}
+        dirs := map[string]bool{}
+        for _, asset := range stack {
+            parts := strings.Split(asset.OriginalFileName, ".")
+            if len(parts) < 2 {
+                continue
+            }
+            ext := strings.ToLower(parts[len(parts)-1])
+            byExt[ext] = append(byExt[ext], asset)
+            basename := strings.Join(parts[:len(parts)-1], ".")
+            basenames[basename] = true
+
+            // Get directory
+            dir := ""
+            if idx := strings.LastIndex(asset.OriginalFileName, "/"); idx != -1 {
+                dir = asset.OriginalFileName[:idx]
+            }
+            dirs[dir] = true
+        }
+        // Only stack if all assets have the same basename
+        if len(basenames) != 1 {
+            filtered = append(filtered, stack)
+            continue
+        }
+        // Only stack if all assets are in the same directory
+        if len(dirs) != 1 {
+            filtered = append(filtered, stack)
+            continue
+        }
+        // If more than one JPG or more than one RAW, split into separate stacks
+        jpgs := byExt["jpg"]
+        nefs := byExt["nef"]
+        dngs := byExt["dng"]
+        rafs := byExt["raf"]
+
+        // If only one JPG and one RAW, stack as usual
+        if len(jpgs) == 1 && (len(nefs)+len(dngs)+len(rafs) == 1) {
+            filtered = append(filtered, stack)
+            continue
+        }
+        // If only one JPG and no RAW, or only one RAW and no JPG, treat as single asset stack
+        if len(jpgs)+len(nefs)+len(dngs)+len(rafs) == 1 {
+            filtered = append(filtered, stack)
+            continue
+        }
+        // If multiple JPGs or multiple RAWs, split
+        max := maxInt(len(jpgs), len(nefs), len(dngs), len(rafs))
+        for i := 0; i < max; i++ {
+            newStack := []utils.TAsset{}
+            if i < len(jpgs) {
+                newStack = append(newStack, jpgs[i])
+            }
+            if i < len(nefs) {
+                newStack = append(newStack, nefs[i])
+            } else if i < len(dngs) {
+                newStack = append(newStack, dngs[i])
+            } else if i < len(rafs) {
+                newStack = append(newStack, rafs[i])
+            }
+            // Only stack if more than one asset in the stack
+            if len(newStack) > 1 {
+                filtered = append(filtered, newStack)
+            } else if len(newStack) == 1 {
+                // Optionally, add single assets as their own stack
+                filtered = append(filtered, newStack)
+            }
+        }
+    }
+    return filtered
+}
+
+//get max of ints
+func maxInt(nums ...int) int {
+    max := 0
+    for _, n := range nums {
+        if n > max {
+            max = n
+        }
+    }
+    return max
+}
+
+
 /**************************************************************************************************
 ** Runs the stacker process once, handling all the core functionality of fetching assets,
 ** grouping them into stacks, and applying updates to Immich.
@@ -220,6 +313,8 @@ func runStackerOnce(client *immich.Client, logger *logrus.Logger) {
 	if err != nil {
 		logger.Fatalf("Error stacking assets: %v", err)
 	}
+
+	stacks = filterStacks(stacks) // <-- Add this line
 
 	for i, stack := range stacks {
 		_, _, newStackIDs := getParentAndChildrenIDs(stack)
