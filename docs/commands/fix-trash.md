@@ -4,21 +4,44 @@ The `fix-trash` command ensures stack consistency by moving related assets to tr
 
 ## Overview
 
-When you delete a photo in Immich that's part of a stack (e.g., one photo from a burst sequence), the other photos in that stack should typically be deleted too. However, if photos are deleted through the Immich UI or other means, related stack members might remain in your library.
+When you delete a photo in Immich that would stack with other photos (for example the JPG of a RAW+JPEG pair), the related assets stay behind in your library. This command finds them and moves them to trash too.
 
-This command:
+The command runs two passes:
 
-1. Scans your trash for deleted assets
-2. Identifies which active assets would stack with the trashed ones
-3. Moves those related assets to trash to maintain consistency
+1. **Stack cascade** — active assets that would stack with a trashed asset are moved to trash.
+1. **Orphaned RAW cleanup** (opt-in via `--trash-orphaned-raws`) — active RAW files (DNG, NEF, ARW, CR2/CR3, ...) with no developed companion (JPG, HEIC, or any non-RAW file) are moved to trash, independently of what is in your trash.
+
+!!! warning "RAW-only libraries"
+
+    With `--trash-orphaned-raws` enabled, every RAW file without a developed companion is
+    treated as orphaned, regardless of your trash contents. If you shoot RAW-only (no
+    JPG/HEIC sidecars), this pass will flag those files for trash — restrict it with
+    `--raw-orphan-extensions` (e.g. `dng`) if only part of your library pairs RAW with
+    developed files. Always run with `--dry-run` first and review the summary.
 
 ## How It Works
 
-The command uses the same stacking criteria as the main stacking command. For each trashed asset:
+### Pass 1: stack cascade
 
-1. It combines the trashed asset with all active assets
-2. Runs the stacking algorithm to find matches
-3. Any active assets that would group with the trashed asset are marked for deletion
+1. Fetches your trashed assets and your active assets. Partner-owned assets are dropped from both lists.
+1. Skips trashed assets that still have an active copy (same filename and same capture time): when you trash one duplicate of a photo, the surviving copy and its companions must not be cascaded into the trash.
+1. Runs the stacking algorithm once over the remaining trashed assets plus all active assets, using the same criteria as the main command (`--criteria`, `--parent-filename-promote`, `--parent-ext-promote`).
+1. Every active asset that lands in a group containing a trashed asset is marked for trash.
+
+### Pass 2: orphaned RAW cleanup (opt-in)
+
+This pass only runs with `--trash-orphaned-raws` (or `TRASH_ORPHANED_RAWS=true`).
+
+1. Groups your active assets with the same stacking criteria as pass 1, so filename matching follows your `--criteria` configuration. Cameras that pair a RAW and a JPG under different names (for example Leica's `L1001336.dng` + `DO01001336.jpg`) need a regex criterion that maps both to the same key, such as `{"key":"originalFileName","regex":{"key":"^(?:L|DO0)(\\d+)","index":1}}`.
+1. A RAW file whose group contains no developed file — or that the criteria matched but that groups with nothing at all — is marked for trash, unless it already sits in an Immich stack that contains a developed file. A RAW the criteria cannot fully evaluate (no filename match, missing capture time) is never flagged, and neither is an archived RAW.
+1. `--raw-orphan-extensions` (or `RAW_ORPHAN_EXTENSIONS`) restricts which RAW extensions may be flagged, e.g. `dng` to clean up orphaned DNGs while never touching NEF/ARW/... files from a RAW-only workflow. It only restricts the candidates: another RAW file never counts as a developed companion, whatever the restriction. Unknown extensions are ignored with a warning.
+
+### Safety
+
+- Assets are moved to trash (`force=false`), not deleted permanently. They can be restored from Immich's trash until Immich empties it. This tool has no undo command.
+- Archived assets are always fetched so they can protect their group (an archived JPG keeps its RAW safe), but fix-trash never moves an archived asset to trash. Note: some Immich versions ignore the archived option on `/search/metadata`; on those servers archived companions stay invisible and cannot protect their RAW.
+- If more than 10% of your active assets are about to be trashed, a warning is logged before the summary. The command does not stop — it is designed to run unattended.
+- Deletion requests are sent in batches of 1000 assets.
 
 ## Usage
 
@@ -42,6 +65,17 @@ See what would be deleted without making changes:
 immich-stack fix-trash --api-key your_key --dry-run
 ```
 
+### Run After Each Stacking Run
+
+Instead of scheduling fix-trash separately, the main stacking command can chain it after every run — including in cron mode:
+
+```bash
+immich-stack --api-key your_key --fix-trash-after-stacking
+# or in your .env: FIX_TRASH_AFTER_STACKING=true
+```
+
+The chained run behaves exactly like the standalone command: it ignores the stacker's album/date filters and reset/replace options, and honors `--trash-orphaned-raws` and `--raw-orphan-extensions`.
+
 ### With Custom Criteria
 
 Use specific stacking criteria for matching:
@@ -60,27 +94,22 @@ immich-stack fix-trash --api-key your_key --log-level debug
 
 ## Output
 
-The command provides detailed feedback:
-
 ```
 🗑️  Found 5 trashed assets
-📊 Analyzing against 1000 active assets...
-✅ Analysis complete: 5 trashed → 15 related assets to trash
-
-📁 Assets to trash by type:
-   - JPG files: 10
-   - DNG files: 5
-
-🗑️  Moving 15 assets to trash... done
+🔍 Analyzing 5 trashed assets against 1000 active assets...
+🔄 Skipped 2 trashed assets that still have an active copy
+🔍 Looking for orphaned RAW files...
+📸 Found 2 orphaned RAW files without a developed companion
+✅ Kept 1 RAW files already stacked with a developed file
+📋 Summary of assets to trash (4):
+	📸 Orphaned RAW files (no developed companion): L1000746.dng, L1000901.dng
+	IMG_1234.jpg (in trash): IMG_1234.dng, IMG_1234~2.jpg
+🗑️  Moving 4 assets to trash... done
 ```
 
-In debug mode, you'll see detailed stack information:
+This example runs with `--trash-orphaned-raws`; without it, the RAW lines are replaced by `⏭️  Orphaned RAW cleanup disabled (enable with --trash-orphaned-raws)`. With `--dry-run`, the last line becomes `🗑️  Moving 4 assets to trash... (dry run)` and nothing is modified. When nothing needs to move, the command prints `✅ No related assets need to be trashed.`
 
-```
-📋 Summary of assets to trash:
-Stack with DSC_0001_BURST.jpg (in trash): DSC_0002_BURST.jpg, DSC_0003_BURST.jpg
-Stack with IMG_1234.jpg (in trash): IMG_1234.dng
-```
+In debug mode, you additionally get the per-asset cascade and orphan decisions, and a count of assets to trash by file type.
 
 ## Flags
 
@@ -89,6 +118,8 @@ The command uses all global flags, particularly:
 - `--dry-run` - Preview what would be deleted without making changes
 - `--criteria` - Custom stacking criteria (uses same format as main command)
 - `--parent-filename-promote` - Filename patterns for stacking
+- `--trash-orphaned-raws` - Enable the orphaned RAW cleanup pass (off by default)
+- `--raw-orphan-extensions` - Restrict the RAW pass to specific extensions, e.g. `dng,nef` (default: all RAW formats)
 - `--log-level` - Set to `debug` for detailed matching information
 
 ## Use Cases
@@ -125,26 +156,27 @@ immich-stack fix-trash --api-key your_key
 
 ### 4. Scheduled Maintenance
 
-Add to a cron job for automatic cleanup:
+Either chain it to the stacker's cron mode:
+
+```bash
+RUN_MODE=cron CRON_INTERVAL=3600 FIX_TRASH_AFTER_STACKING=true immich-stack --api-key your_key
+```
+
+Or schedule the standalone command:
 
 ```bash
 # Run weekly to maintain consistency
-0 2 * * 0 immich-stack fix-trash --api-key your_key --log-level warn
+0 2 * * 0 immich-stack fix-trash --api-key your_key
 ```
+
+Keep the log level at `info` (the default) for scheduled runs: the summary of what was moved to trash is logged at that level, and it is your only record of what an unattended run did.
 
 ## Important Notes
 
-1. **Uses Stacking Criteria**: The command uses the same criteria as the main stacking command
-2. **Irreversible**: Moving assets to trash cannot be undone through this tool
-3. **Performance**: For large libraries, analysis may take several minutes
-4. **Safety First**: Always use `--dry-run` first to preview changes
-
-## Best Practices
-
-1. **Test with Dry Run**: Always run with `--dry-run` first
-2. **Review Debug Output**: Use `--log-level debug` to understand matching logic
-3. **Backup Important Data**: Ensure you have backups before running
-4. **Regular Maintenance**: Run periodically to maintain library consistency
+1. **Uses Stacking Criteria**: Both passes use the same criteria as the main stacking command, so the cascade and the orphan matching follow what the stacker would group.
+1. **The RAW pass is opt-in**: The orphaned-RAW cleanup only runs with `--trash-orphaned-raws` — see the warning at the top before enabling it on a library that contains RAW files without developed companions.
+1. **Trash, not deletion**: Assets go to Immich's trash and can be restored there; this tool has no undo command.
+1. **Safety First**: Always use `--dry-run` first to preview changes.
 
 ## Common Scenarios
 

@@ -1,6 +1,6 @@
 # Command Architecture
 
-Immich Stack uses the [Cobra](https://github.com/spf13/cobra) framework to provide a modular, extensible command-line interface.
+Immich Stack uses the [Cobra](https://github.com/spf13/cobra) framework for its command-line interface. Subcommands live under `cmd/` and share helpers in `cmd/common.go`.
 
 ## Architecture Overview
 
@@ -19,11 +19,14 @@ immich-stack (root command)
 
 ```
 cmd/
-├── main.go          # Entry point and root command setup
-├── config.go        # Shared configuration and environment loading
-├── stack.go         # Main stacking command implementation
-├── duplicates.go    # Duplicate detection command
-└── fixtrash.go      # Fix trash consistency command
+├── main.go               # Entry point and root command setup
+├── config.go             # Shared configuration and environment loading
+├── common.go             # Helpers shared by the subcommands
+├── stacker.go            # Main stacking command implementation
+├── duplicates.go         # Duplicate detection command
+├── fixtrash.go           # Fix trash command orchestration
+├── fixtrash_analysis.go  # Fix trash: stack cascade decision logic
+└── fixtrash_orphans.go   # Fix trash: orphaned RAW detection (opt-in)
 ```
 
 ## Command Implementation Pattern
@@ -217,10 +220,10 @@ logger.Error("Error occurred: %v", err)
 ### Potential Enhancements
 
 1. **Interactive Mode**: Add interactive prompts for configuration
-2. **Config Files**: Support for configuration files
-3. **Plugin System**: Allow external command plugins
-4. **Parallel Processing**: Process multiple users concurrently
-5. **Progress Indicators**: Add progress bars for long operations
+1. **Config Files**: Support for configuration files
+1. **Plugin System**: Allow external command plugins
+1. **Parallel Processing**: Process multiple users concurrently
+1. **Progress Indicators**: Add progress bars for long operations
 
 ### Command Ideas
 
