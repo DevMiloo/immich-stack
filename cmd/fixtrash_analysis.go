@@ -24,10 +24,19 @@ import (
 **
 ** @param trashed - The trashed asset to check
 ** @param activeByFilename - Active assets indexed by OriginalFileName
+** @param sameDirOnly - When true (--raw-jpg-pairs), only count active copies in the same
+**                      OriginalPath directory as trashed
 ** @return bool - True if an active copy of the same photo exists
 **************************************************************************************************/
-func hasActiveCopy(trashed utils.TAsset, activeByFilename map[string][]utils.TAsset) bool {
+func hasActiveCopy(trashed utils.TAsset, activeByFilename map[string][]utils.TAsset, sameDirOnly bool) bool {
+	trashedDir := ""
+	if sameDirOnly {
+		trashedDir = stacker.AssetDir(trashed)
+	}
 	for _, active := range activeByFilename[trashed.OriginalFileName] {
+		if sameDirOnly && stacker.AssetDir(active) != trashedDir {
+			continue
+		}
 		if sameCaptureTime(active.LocalDateTime, trashed.LocalDateTime) {
 			return true
 		}
@@ -84,6 +93,7 @@ func findStackRelatedAssets(
 	criteria string,
 	parentFilenamePromote string,
 	parentExtPromote string,
+	rawJpgPairs bool,
 	logger *logrus.Logger,
 ) (map[string]utils.TAsset, map[string]string, int, error) {
 	assetsToTrash := make(map[string]utils.TAsset)
@@ -97,7 +107,7 @@ func findStackRelatedAssets(
 	replacedCount := 0
 	triggers := make([]utils.TAsset, 0, len(trashedAssets))
 	for _, trashed := range trashedAssets {
-		if hasActiveCopy(trashed, activeByFilename) {
+		if hasActiveCopy(trashed, activeByFilename, rawJpgPairs) {
 			logger.Debugf("  🔄 Skipping %s - an active copy with the same capture time exists", trashed.OriginalFileName)
 			replacedCount++
 			continue
@@ -123,6 +133,9 @@ func findStackRelatedAssets(
 	stacks, err := stacker.StackBy(combined, criteria, parentFilenamePromote, parentExtPromote, quietLogger)
 	if err != nil {
 		return nil, nil, replacedCount, err
+	}
+	if rawJpgPairs {
+		stacks = stacker.FilterRawJpgPairs(stacks)
 	}
 
 	/**********************************************************************************************

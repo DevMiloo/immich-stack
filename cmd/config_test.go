@@ -38,6 +38,8 @@ func TestStartupConfigurationSummary(t *testing.T) {
 				"API_KEY":                    "test-key",
 				"RUN_MODE":                   "cron",
 				"CRON_INTERVAL":              "3600",
+				"TRASH_POLL_INTERVAL":        "15",
+				"NEW_ASSETS_POLL_INTERVAL":   "60",
 				"LOG_LEVEL":                  "debug",
 				"LOG_FORMAT":                 "json",
 				"DRY_RUN":                    "true",
@@ -48,11 +50,14 @@ func TestStartupConfigurationSummary(t *testing.T) {
 				"TRASH_ORPHANED_RAWS":        "true",
 				"RAW_ORPHAN_EXTENSIONS":      "dng",
 				"FIX_TRASH_AFTER_STACKING":   "true",
+				"RAW_JPG_PAIRS":              "true",
 			},
 			wantInLog: []string{
 				"Configuration loaded",
 				`"runMode":"cron"`,
 				`"cronInterval":3600`,
+				`"trashPollInterval":15`,
+				`"newAssetsPollInterval":60`,
 				`"logLevel":"debug"`,
 				`"logFormat":"json"`,
 				`"dryRun":true`,
@@ -63,6 +68,7 @@ func TestStartupConfigurationSummary(t *testing.T) {
 				`"trashOrphanedRAWs":true`,
 				`"rawOrphanExtensions":"dng"`,
 				`"fixTrashAfterStacking":true`,
+				`"rawJpgPairs":true`,
 			},
 		},
 		{
@@ -374,11 +380,12 @@ func TestLogLevelConfiguration(t *testing.T) {
 func resetTestEnv() {
 	envVars := []string{
 		"API_KEY", "API_KEY_FILE", "API_URL", "RUN_MODE", "CRON_INTERVAL",
+		"TRASH_POLL_INTERVAL", "NEW_ASSETS_POLL_INTERVAL",
 		"LOG_LEVEL", "LOG_FORMAT", "LOG_FILE",
 		"DRY_RUN", "RESET_STACKS", "CONFIRM_RESET_STACK",
 		"REPLACE_STACKS", "WITH_ARCHIVED", "WITH_DELETED",
 		"REMOVE_SINGLE_ASSET_STACKS", "TRASH_ORPHANED_RAWS", "RAW_ORPHAN_EXTENSIONS",
-		"FIX_TRASH_AFTER_STACKING", "CRITERIA",
+		"FIX_TRASH_AFTER_STACKING", "RAW_JPG_PAIRS", "CRITERIA",
 		"PARENT_FILENAME_PROMOTE", "PARENT_EXT_PROMOTE",
 		"FILTER_ALBUM_IDS", "FILTER_TAKEN_AFTER", "FILTER_TAKEN_BEFORE",
 	}
@@ -395,6 +402,10 @@ func resetTestEnv() {
 	parentExtPromote = ""
 	runMode = ""
 	cronInterval = 0
+	trashPollInterval = 0
+	trashPollIntervalFlagSet = false
+	newAssetsPollInterval = 0
+	newAssetsPollIntervalFlagSet = false
 	withArchived = false
 	resetStacks = false
 	dryRun = false
@@ -407,6 +418,8 @@ func resetTestEnv() {
 	rawOrphanExtensions = ""
 	fixTrashAfterStacking = false
 	fixTrashAfterStackingFlagSet = false
+	rawJpgPairs = false
+	rawJpgPairsFlagSet = false
 	filterAlbumIDs = nil
 	filterTakenAfter = ""
 	filterTakenBefore = ""
@@ -603,8 +616,10 @@ func TestExplicitFalseFlagsBeatEnv(t *testing.T) {
 	os.Setenv("API_KEY", "test-key")
 	os.Setenv("TRASH_ORPHANED_RAWS", "true")
 	os.Setenv("FIX_TRASH_AFTER_STACKING", "true")
+	os.Setenv("RAW_JPG_PAIRS", "true")
 	trashOrphanedRAWsFlagSet = true
 	fixTrashAfterStackingFlagSet = true
+	rawJpgPairsFlagSet = true
 
 	config := LoadEnvForTesting()
 	if config.Error != nil {
@@ -615,6 +630,9 @@ func TestExplicitFalseFlagsBeatEnv(t *testing.T) {
 	}
 	if fixTrashAfterStacking {
 		t.Error("explicit --fix-trash-after-stacking=false must not be overridden by FIX_TRASH_AFTER_STACKING=true")
+	}
+	if rawJpgPairs {
+		t.Error("explicit --raw-jpg-pairs=false must not be overridden by RAW_JPG_PAIRS=true")
 	}
 }
 

@@ -27,32 +27,19 @@ import (
 **************************************************************************************************/
 const orphanedRAWTrigger = "orphaned RAW"
 
-/**************************************************************************************************
-** rawExtensions lists the common camera RAW formats. Any asset whose extension is not in
-** this set counts as a developed companion.
-**************************************************************************************************/
-var rawExtensions = map[string]bool{
-	".3fr": true, ".arw": true, ".cr2": true, ".cr3": true, ".crw": true,
-	".dcr": true, ".dng": true, ".erf": true, ".fff": true, ".gpr": true,
-	".iiq": true, ".kdc": true, ".mef": true, ".mos": true, ".mrw": true,
-	".nef": true, ".nrw": true, ".orf": true, ".pef": true, ".raf": true,
-	".raw": true, ".rw2": true, ".rwl": true, ".sr2": true, ".srf": true,
-	".srw": true, ".x3f": true,
-}
-
 func hasExtension(set map[string]bool, fileName string) bool {
 	return set[strings.ToLower(filepath.Ext(fileName))]
 }
 
 func isRAWFile(fileName string) bool {
-	return hasExtension(rawExtensions, fileName)
+	return stacker.IsRAWFile(fileName)
 }
 
 /**************************************************************************************************
 ** parseOrphanExtensions turns the RAW_ORPHAN_EXTENSIONS setting into the set of extensions
 ** the orphan pass may flag. Empty means every known RAW format. Entries are matched against
-** rawExtensions so a typo cannot silently extend the pass to non-RAW files; unknown entries
-** are warned about and ignored. This only restricts the candidates — companion detection
+** stacker.RawExtensions so a typo cannot silently extend the pass to non-RAW files; unknown
+** entries are warned about and ignored. This only restricts the candidates — companion detection
 ** still treats every RAW format as non-developed.
 **
 ** @param raw - Comma-separated extensions, with or without leading dots (e.g. "dng,nef")
@@ -61,12 +48,12 @@ func isRAWFile(fileName string) bool {
 **************************************************************************************************/
 func parseOrphanExtensions(raw string, logger *logrus.Logger) map[string]bool {
 	if raw == "" {
-		return maps.Clone(rawExtensions)
+		return maps.Clone(stacker.RawExtensions)
 	}
 	allowed := make(map[string]bool)
 	for _, entry := range splitCommaList(raw) {
 		ext := "." + strings.TrimPrefix(strings.ToLower(entry), ".")
-		if !rawExtensions[ext] {
+		if !stacker.RawExtensions[ext] {
 			logger.Warnf("⚠️  RAW_ORPHAN_EXTENSIONS: %q is not a known RAW extension, ignoring", entry)
 			continue
 		}
@@ -100,6 +87,7 @@ func findOrphanedRAWs(
 	parentFilenamePromote string,
 	parentExtPromote string,
 	orphanExtensions string,
+	rawJpgPairs bool,
 	logger *logrus.Logger,
 ) (map[string]utils.TAsset, int, error) {
 	candidateExtensions := parseOrphanExtensions(orphanExtensions, logger)
@@ -113,6 +101,9 @@ func findOrphanedRAWs(
 	if err != nil {
 		return nil, 0, err
 	}
+	if rawJpgPairs {
+		stacks = stacker.PartitionRawJpgBuckets(stacks)
+	}
 
 	/**********************************************************************************************
 	** Pre-pass: Immich stacks that already contain a developed asset.
@@ -122,6 +113,13 @@ func findOrphanedRAWs(
 		if asset.Stack != nil && asset.Stack.ID != "" && !isRAWFile(asset.OriginalFileName) {
 			stackHasDeveloped[asset.Stack.ID] = true
 		}
+	}
+
+	isDevelopedCompanion := func(fileName string) bool {
+		if rawJpgPairs {
+			return stacker.IsCameraDevelopedFile(fileName)
+		}
+		return !isRAWFile(fileName)
 	}
 
 	/**********************************************************************************************
@@ -136,7 +134,7 @@ func findOrphanedRAWs(
 		hasDeveloped := false
 		for _, asset := range stack {
 			grouped[asset.ID] = true
-			if !isRAWFile(asset.OriginalFileName) {
+			if isDevelopedCompanion(asset.OriginalFileName) {
 				hasDeveloped = true
 			}
 		}

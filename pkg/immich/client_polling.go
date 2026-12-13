@@ -1,0 +1,234 @@
+/**************************************************************************************************
+** Lightweight targeted-search and stack-enrichment helpers for frequent polling on large
+** libraries (e.g. 100k+ assets). Avoids full-library pagination by querying only recently
+** created assets, narrow capture-time windows, and per-asset stack metadata for small candidate
+** slices.
+**************************************************************************************************/
+
+package immich
+
+import (
+	"fmt"
+	"net/http"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/majorfi/immich-stack/pkg/utils"
+)
+
+/**************************************************************************************************
+** TimeWindow represents an inclusive [After, Before] UTC capture-time range for targeted
+** /search/metadata queries.
+**************************************************************************************************/
+type TimeWindow struct {
+	After  time.Time
+	Before time.Time
+}
+
+/**************************************************************************************************
+** BuildCaptureWindows parses each asset's LocalDateTime, pads it by +/- padding (e.g. 25h to
+** absorb all camera timezone offsets between localDateTime and UTC dateTimeOriginal), and
+** merges overlapping/adjacent windows into a minimal sorted set.
+**
+** Returns hasUnparseable=true if any asset has an empty or unparseable LocalDateTime, signaling
+** callers that a capture-time window query alone may miss companions for that asset.
+**************************************************************************************************/
+func BuildCaptureWindows(assets []utils.TAsset, padding time.Duration) ([]TimeWindow, bool) {
+	if len(assets) == 0 {
+		return nil, false
+	}
+
+	raw := make([]TimeWindow, 0, len(assets))
+	hasUnparseable := false
+
+	for _, asset := range assets {
+		if asset.LocalDateTime == "" {
+			hasUnparseable = true
+			continue
+		}
+		t, err := time.Parse(time.RFC3339Nano, asset.LocalDateTime)
+		if err != nil {
+			t, err = time.Parse(time.RFC3339, asset.LocalDateTime)
+			if err != nil {
+				hasUnparseable = true
+				continue
+			}
+		}
+		tUTC := t.UTC()
+		raw = append(raw, TimeWindow{
+			After:  tUTC.Add(-padding),
+			Before: tUTC.Add(padding),
+		})
+	}
+
+	if len(raw) == 0 {
+		return nil, hasUnparseable
+	}
+
+	sort.Slice(raw, func(i, j int) bool {
+		return raw[i].After.Before(raw[j].After)
+	})
+
+	merged := []TimeWindow{raw[0]}
+	for _, w := range raw[1:] {
+		last := &merged[len(merged)-1]
+		if !w.After.After(last.Before) {
+			if w.Before.After(last.Before) {
+				last.Before = w.Before
+			}
+		} else {
+			merged = append(merged, w)
+		}
+	}
+
+	return merged, hasUnparseable
+}
+
+/**************************************************************************************************
+** FetchRecentAssets queries POST /search/metadata for assets created after createdAfter.
+** When idle (no new uploads), this completes in a single lightweight HTTP request regardless
+** of total library size.
+**************************************************************************************************/
+func (c *Client) FetchRecentAssets(size int, createdAfter time.Time) ([]utils.TAsset, error) {
+	seen := make(map[string]bool)
+	var assets []utils.TAsset
+	createdAfterStr := createdAfter.UTC().Format(time.RFC3339)
+
+	for _, assetType := range c.assetTypesForSearch() {
+		page := 1
+		for {
+			var response utils.TSearchResponse
+			payload := map[string]interface{}{
+				"size":         size,
+				"page":         page,
+				"order":        "asc",
+				"type":         assetType,
+				"isVisible":    true,
+				"withStacked":  true,
+				"withArchived": c.withArchived,
+				"withDeleted":  false,
+				"withExif":     true,
+				"createdAfter": createdAfterStr,
+			}
+			if err := c.doRequest(http.MethodPost, "/search/metadata", payload, &response); err != nil {
+				return nil, fmt.Errorf("error fetching recent assets: %w", err)
+			}
+			for _, asset := range response.Assets.Items {
+				if asset.IsTrashed || seen[asset.ID] {
+					continue
+				}
+				seen[asset.ID] = true
+				assets = append(assets, asset)
+			}
+			if response.Assets.NextPage == "" || response.Assets.NextPage == "0" {
+				break
+			}
+			nextPageInt, err := strconv.Atoi(response.Assets.NextPage)
+			if err != nil || nextPageInt == 0 {
+				break
+			}
+			page = nextPageInt
+		}
+	}
+
+	return assets, nil
+}
+
+/**************************************************************************************************
+** FetchAssetsInWindows fetches non-trashed assets across one or more capture-time windows using
+** takenAfter/takenBefore filters on POST /search/metadata, deduplicating across windows and
+** asset types.
+**************************************************************************************************/
+func (c *Client) FetchAssetsInWindows(size int, windows []TimeWindow) ([]utils.TAsset, error) {
+	if len(windows) == 0 {
+		return nil, nil
+	}
+
+	seen := make(map[string]bool)
+	var allAssets []utils.TAsset
+
+	for _, w := range windows {
+		takenAfterStr := w.After.UTC().Format(time.RFC3339)
+		takenBeforeStr := w.Before.UTC().Format(time.RFC3339)
+
+		for _, assetType := range c.assetTypesForSearch() {
+			page := 1
+			for {
+				var response utils.TSearchResponse
+				payload := map[string]interface{}{
+					"size":         size,
+					"page":         page,
+					"order":        "asc",
+					"type":         assetType,
+					"isVisible":    true,
+					"withStacked":  true,
+					"withArchived": c.withArchived,
+					"withDeleted":  c.withDeleted,
+					"withExif":     true,
+					"takenAfter":   takenAfterStr,
+					"takenBefore":  takenBeforeStr,
+				}
+				if err := c.doRequest(http.MethodPost, "/search/metadata", payload, &response); err != nil {
+					return nil, fmt.Errorf("error fetching assets in window [%s, %s]: %w", takenAfterStr, takenBeforeStr, err)
+				}
+				for _, asset := range response.Assets.Items {
+					if seen[asset.ID] {
+						continue
+					}
+					seen[asset.ID] = true
+					allAssets = append(allAssets, asset)
+				}
+				if response.Assets.NextPage == "" || response.Assets.NextPage == "0" {
+					break
+				}
+				nextPageInt, err := strconv.Atoi(response.Assets.NextPage)
+				if err != nil || nextPageInt == 0 {
+					break
+				}
+				page = nextPageInt
+			}
+		}
+	}
+
+	return allAssets, nil
+}
+
+/**************************************************************************************************
+** EnrichAssetsWithStacks populates asset.Stack for a small slice of candidate assets using
+** targeted GET /assets/{id} lookups (reusing phase1Lookups) instead of fetching all stacks in
+** the library via GET /stacks.
+**************************************************************************************************/
+func (c *Client) EnrichAssetsWithStacks(assets []utils.TAsset) []utils.TAsset {
+	if len(assets) == 0 {
+		return assets
+	}
+
+	ids := make([]string, len(assets))
+	for i, a := range assets {
+		ids[i] = a.ID
+	}
+
+	concurrency := max(c.stackConcurrency, 10)
+	stacksByID, _, failed := c.phase1Lookups(ids, concurrency)
+	if failed > 0 {
+		c.logger.Debugf("EnrichAssetsWithStacks: %d/%d per-asset lookups failed", failed, len(ids))
+	}
+
+	stacksByAssetID := make(map[string]utils.TStack)
+	for _, st := range stacksByID {
+		for _, member := range st.Assets {
+			stacksByAssetID[member.ID] = *st
+		}
+	}
+
+	enriched := make([]utils.TAsset, len(assets))
+	copy(enriched, assets)
+	for i := range enriched {
+		if st, ok := stacksByAssetID[enriched[i].ID]; ok {
+			stCopy := st
+			enriched[i].Stack = &stCopy
+		}
+	}
+	return enriched
+}

@@ -44,15 +44,48 @@ func TestHasActiveCopy(t *testing.T) {
 			byFilename := map[string][]utils.TAsset{
 				tt.active.OriginalFileName: {tt.active},
 			}
-			if got := hasActiveCopy(trashed, byFilename); got != tt.want {
+			if got := hasActiveCopy(trashed, byFilename, false); got != tt.want {
 				t.Fatalf("hasActiveCopy() = %v, want %v", got, tt.want)
 			}
 		})
 	}
 
 	t.Run("no active asset with that filename", func(t *testing.T) {
-		if hasActiveCopy(trashed, map[string][]utils.TAsset{}) {
+		if hasActiveCopy(trashed, map[string][]utils.TAsset{}, false) {
 			t.Fatal("hasActiveCopy() = true with empty active map, want false")
+		}
+	})
+
+	t.Run("sameDirOnly distinguishes copies in different OriginalPath directories", func(t *testing.T) {
+		trashedInA := utils.TAsset{
+			ID:               "tA",
+			OriginalFileName: "DSC_0001.JPG",
+			OriginalPath:     "/photos/dirA/DSC_0001.JPG",
+			LocalDateTime:    t0,
+			IsTrashed:        true,
+		}
+		activeInB := utils.TAsset{
+			ID:               "aB",
+			OriginalFileName: "DSC_0001.JPG",
+			OriginalPath:     "/photos/dirB/DSC_0001.JPG",
+			LocalDateTime:    t0,
+		}
+		activeInA := utils.TAsset{
+			ID:               "aA",
+			OriginalFileName: "DSC_0001.JPG",
+			OriginalPath:     "/photos/dirA/DSC_0001.JPG",
+			LocalDateTime:    t0,
+		}
+		byNameOtherDir := map[string][]utils.TAsset{"DSC_0001.JPG": {activeInB}}
+		if hasActiveCopy(trashedInA, byNameOtherDir, true) {
+			t.Fatal("hasActiveCopy(sameDirOnly=true) = true for active copy in another directory, want false")
+		}
+		if !hasActiveCopy(trashedInA, byNameOtherDir, false) {
+			t.Fatal("hasActiveCopy(sameDirOnly=false) = false for active copy in another directory, want true")
+		}
+		byNameSameDir := map[string][]utils.TAsset{"DSC_0001.JPG": {activeInB, activeInA}}
+		if !hasActiveCopy(trashedInA, byNameSameDir, true) {
+			t.Fatal("hasActiveCopy(sameDirOnly=true) = false when active copy exists in same directory, want true")
 		}
 	})
 }
@@ -184,7 +217,7 @@ func TestFindStackRelatedAssets(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			toTrash, triggeredBy, replaced, err := findStackRelatedAssets(
-				tt.trashed, tt.active, "", "", "", quietFixTrashLogger())
+				tt.trashed, tt.active, "", "", "", false, quietFixTrashLogger())
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -215,7 +248,7 @@ func TestFindStackRelatedAssetsInvalidCriteria(t *testing.T) {
 	trashed := []utils.TAsset{{ID: "t1", OriginalFileName: "a.jpg", IsTrashed: true}}
 	active := []utils.TAsset{{ID: "a1", OriginalFileName: "a.dng"}}
 
-	_, _, _, err := findStackRelatedAssets(trashed, active, `{"mode":"advanced"}`, "", "", quietFixTrashLogger())
+	_, _, _, err := findStackRelatedAssets(trashed, active, `{"mode":"advanced"}`, "", "", false, quietFixTrashLogger())
 	if err == nil {
 		t.Fatal("expected an error for advanced criteria without groups or expression")
 	}
@@ -231,7 +264,7 @@ func TestFindStackRelatedAssetsNeverMarksTrashedOrTriggers(t *testing.T) {
 		{ID: "a1", OriginalFileName: "PIC.dng", LocalDateTime: t0},
 	}
 
-	toTrash, _, _, err := findStackRelatedAssets(trashed, active, "", "", "", quietFixTrashLogger())
+	toTrash, _, _, err := findStackRelatedAssets(trashed, active, "", "", "", false, quietFixTrashLogger())
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -239,5 +272,120 @@ func TestFindStackRelatedAssetsNeverMarksTrashedOrTriggers(t *testing.T) {
 		if _, ok := toTrash[id]; ok {
 			t.Fatalf("trashed trigger %s must never be re-marked for trash", id)
 		}
+	}
+}
+
+func TestFindStackRelatedAssetsRawJpgPairs(t *testing.T) {
+	t0 := "2024-01-01T10:00:00.000000000Z"
+	asset := func(id, fileName, path string, trashed bool) utils.TAsset {
+		return utils.TAsset{
+			ID:               id,
+			OriginalFileName: fileName,
+			OriginalPath:     path,
+			LocalDateTime:    t0,
+			IsTrashed:        trashed,
+		}
+	}
+	stacked := func(a utils.TAsset, stackID string) utils.TAsset {
+		a.Stack = &utils.TStack{ID: stackID}
+		return a
+	}
+
+	tests := []struct {
+		name         string
+		trashed      []utils.TAsset
+		active       []utils.TAsset
+		wantToTrash  []string
+		wantReplaced int
+	}{
+		{
+			name: "trashing JPG in dirA cascades only to RAF in dirA and leaves dirB untouched",
+			trashed: []utils.TAsset{
+				asset("tA", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", true),
+			},
+			active: []utils.TAsset{
+				asset("rA", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", false),
+				asset("jB", "DSC_0001.JPG", "/photos/dirB/DSC_0001.JPG", false),
+				asset("rB", "DSC_0001.RAF", "/photos/dirB/DSC_0001.RAF", false),
+			},
+			wantToTrash: []string{"rA"},
+		},
+		{
+			name: "trashing duplicate JPG in same directory is skipped when an active copy stays in that directory",
+			trashed: []utils.TAsset{
+				asset("tA", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", true),
+			},
+			active: []utils.TAsset{
+				asset("jA", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false),
+				asset("rA", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", false),
+			},
+			wantToTrash:  []string{},
+			wantReplaced: 1,
+		},
+		{
+			name: "trashing unstacked extra RAW (DNG) does not cascade to active JPG+NEF (stacked)",
+			trashed: []utils.TAsset{
+				asset("dTrashed", "DSC_0001.DNG", "/photos/dirA/DSC_0001.DNG", true),
+			},
+			active: []utils.TAsset{
+				stacked(asset("j1", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false), "s1"),
+				stacked(asset("n1", "DSC_0001.NEF", "/photos/dirA/DSC_0001.NEF", false), "s1"),
+			},
+			wantToTrash: []string{},
+		},
+		{
+			name: "trashing unstacked extra RAW (DNG) does not cascade to active JPG+NEF (even when not yet stacked)",
+			trashed: []utils.TAsset{
+				asset("dTrashed", "DSC_0001.DNG", "/photos/dirA/DSC_0001.DNG", true),
+			},
+			active: []utils.TAsset{
+				asset("j1", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false),
+				asset("n1", "DSC_0001.NEF", "/photos/dirA/DSC_0001.NEF", false),
+			},
+			wantToTrash: []string{},
+		},
+		{
+			name: "trashing only JPG with two active RAWs cascades only to the 1 paired RAW",
+			trashed: []utils.TAsset{
+				stacked(asset("jTrashed", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", true), "s1"),
+			},
+			active: []utils.TAsset{
+				asset("d1", "DSC_0001.DNG", "/photos/dirA/DSC_0001.DNG", false),
+				stacked(asset("n1", "DSC_0001.NEF", "/photos/dirA/DSC_0001.NEF", false), "s1"),
+			},
+			wantToTrash: []string{"n1"},
+		},
+		{
+			name: "trashing PNG or ~2 edit does not cascade to base RAF",
+			trashed: []utils.TAsset{
+				asset("p1", "DSC_0001.PNG", "/photos/dirA/DSC_0001.PNG", true),
+				asset("e1", "DSC_0001~2.JPG", "/photos/dirA/DSC_0001~2.JPG", true),
+			},
+			active: []utils.TAsset{
+				asset("r1", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", false),
+			},
+			wantToTrash: []string{},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			toTrash, _, replaced, err := findStackRelatedAssets(
+				tt.trashed, tt.active, "", "", "", true, quietFixTrashLogger())
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if replaced != tt.wantReplaced {
+				t.Fatalf("replacedCount = %d, want %d", replaced, tt.wantReplaced)
+			}
+			if len(toTrash) != len(tt.wantToTrash) {
+				t.Fatalf("marked %d assets (%v), want %d (%v)", len(toTrash), toTrash, len(tt.wantToTrash), tt.wantToTrash)
+			}
+			for _, id := range tt.wantToTrash {
+				if _, ok := toTrash[id]; !ok {
+					t.Fatalf("asset %s not marked for trash; got %v", id, toTrash)
+				}
+			}
+		})
 	}
 }

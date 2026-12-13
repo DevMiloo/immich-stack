@@ -28,13 +28,16 @@ func bindFlags(rootCmd *cobra.Command) {
 	rootCmd.PersistentFlags().BoolVar(&withArchived, "with-archived", false, "Include archived assets (or set WITH_ARCHIVED=true)")
 	rootCmd.PersistentFlags().BoolVar(&withDeleted, "with-deleted", false, "Include deleted assets (or set WITH_DELETED=true)")
 	rootCmd.PersistentFlags().StringVar(&runMode, "run-mode", os.Getenv("RUN_MODE"), "Run mode (or set RUN_MODE env var)")
-	rootCmd.PersistentFlags().IntVar(&cronInterval, "cron-interval", 0, "Cron interval (or set CRON_INTERVAL env var)")
+	rootCmd.PersistentFlags().IntVar(&cronInterval, "cron-interval", 0, "Cron interval in seconds for full sweeps (or set CRON_INTERVAL env var)")
+	rootCmd.PersistentFlags().IntVar(&trashPollInterval, "trash-poll-interval", 0, "Fast incremental trash poll interval in seconds in cron mode, e.g. 15 (0 = disabled; or set TRASH_POLL_INTERVAL)")
+	rootCmd.PersistentFlags().IntVar(&newAssetsPollInterval, "new-assets-poll-interval", 0, "Fast incremental new-upload stacking poll interval in seconds in cron mode, e.g. 60 (0 = disabled; or set NEW_ASSETS_POLL_INTERVAL)")
 	rootCmd.PersistentFlags().StringVar(&logLevel, "log-level", "", "Log level: debug, info, warn, error (or set LOG_LEVEL env var)")
 	rootCmd.PersistentFlags().StringVar(&logFormat, "log-format", "", "Log format: text, json (or set LOG_FORMAT env var)")
 	rootCmd.PersistentFlags().BoolVar(&removeSingleAssetStacks, "remove-single-asset-stacks", false, "Remove stacks with only one asset (or set REMOVE_SINGLE_ASSET_STACKS=true)")
 	rootCmd.PersistentFlags().BoolVar(&trashOrphanedRAWs, "trash-orphaned-raws", false, "fix-trash: also trash RAW files without a developed companion (or set TRASH_ORPHANED_RAWS=true)")
 	rootCmd.PersistentFlags().StringVar(&rawOrphanExtensions, "raw-orphan-extensions", "", "fix-trash: comma-separated RAW extensions the orphaned-RAW pass may trash, e.g. \"dng,nef\" (default: all known RAW formats; or set RAW_ORPHAN_EXTENSIONS)")
 	rootCmd.PersistentFlags().BoolVar(&fixTrashAfterStacking, "fix-trash-after-stacking", false, "Run the fix-trash flow after each stacking run, in once and cron modes (or set FIX_TRASH_AFTER_STACKING=true)")
+	rootCmd.PersistentFlags().BoolVar(&rawJpgPairs, "raw-jpg-pairs", false, "Only stack 1-to-1 camera-developed + RAW pairs with identical basename in the same directory (or set RAW_JPG_PAIRS=true)")
 	rootCmd.PersistentFlags().BoolVar(&includeVideos, "include-videos", false, "Include VIDEO assets alongside IMAGE in stacking (or set INCLUDE_VIDEOS=true)")
 	rootCmd.PersistentFlags().BoolVar(&preventSelfRekt, "prevent-self-rekt", false, "Insert a 50ms delay before each stack write to prevent overwhelming Immich on huge libraries (or set PREVENT_SELF_REKT=true)")
 	rootCmd.PersistentFlags().IntVar(&stackConcurrency, "stack-concurrency", 0, "Parallel stack writes (default 1 = sequential; values like 10-20 speed up large libraries; or set STACK_CONCURRENCY)")
@@ -102,6 +105,15 @@ func CreateRootCommand() *cobra.Command {
 			}
 			if cmd.Flags().Lookup("fix-trash-after-stacking") != nil && cmd.Flags().Lookup("fix-trash-after-stacking").Changed {
 				fixTrashAfterStackingFlagSet = true
+			}
+			if cmd.Flags().Lookup("raw-jpg-pairs") != nil && cmd.Flags().Lookup("raw-jpg-pairs").Changed {
+				rawJpgPairsFlagSet = true
+			}
+			if cmd.Flags().Lookup("trash-poll-interval") != nil && cmd.Flags().Lookup("trash-poll-interval").Changed {
+				trashPollIntervalFlagSet = true
+			}
+			if cmd.Flags().Lookup("new-assets-poll-interval") != nil && cmd.Flags().Lookup("new-assets-poll-interval").Changed {
+				newAssetsPollIntervalFlagSet = true
 			}
 		},
 	}

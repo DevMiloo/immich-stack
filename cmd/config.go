@@ -26,6 +26,10 @@ var parentFilenamePromote string
 var parentExtPromote string
 var runMode string
 var cronInterval int
+var trashPollInterval int
+var trashPollIntervalFlagSet bool
+var newAssetsPollInterval int
+var newAssetsPollIntervalFlagSet bool
 var withArchived bool
 var resetStacks bool
 var dryRun bool
@@ -40,6 +44,8 @@ var trashOrphanedRAWsFlagSet bool
 var rawOrphanExtensions string
 var fixTrashAfterStacking bool
 var fixTrashAfterStackingFlagSet bool
+var rawJpgPairs bool
+var rawJpgPairsFlagSet bool
 var includeVideos bool
 var includeVideosFlagSet bool
 var preventSelfRekt bool
@@ -155,6 +161,8 @@ func logStartupSummary(logger *logrus.Logger) {
 		fields := logrus.Fields{
 			"runMode":                 runMode,
 			"cronInterval":            cronInterval,
+			"trashPollInterval":       trashPollInterval,
+			"newAssetsPollInterval":   newAssetsPollInterval,
 			"logLevel":                logger.GetLevel().String(),
 			"logFormat":               "json",
 			"logFile":                 os.Getenv("LOG_FILE"),
@@ -166,6 +174,7 @@ func logStartupSummary(logger *logrus.Logger) {
 			"removeSingleAssetStacks": removeSingleAssetStacks,
 			"trashOrphanedRAWs":       trashOrphanedRAWs,
 			"fixTrashAfterStacking":   fixTrashAfterStacking,
+			"rawJpgPairs":             rawJpgPairs,
 			"includeVideos":           includeVideos,
 			"preventSelfRekt":         preventSelfRekt,
 			"stackConcurrency":        stackConcurrency,
@@ -192,6 +201,12 @@ func logStartupSummary(logger *logrus.Logger) {
 		summary = append(summary, fmt.Sprintf("mode=%s", runMode))
 		if runMode == "cron" {
 			summary = append(summary, fmt.Sprintf("interval=%ds", cronInterval))
+			if trashPollInterval > 0 {
+				summary = append(summary, fmt.Sprintf("trash-poll=%ds", trashPollInterval))
+			}
+			if newAssetsPollInterval > 0 {
+				summary = append(summary, fmt.Sprintf("new-assets-poll=%ds", newAssetsPollInterval))
+			}
 		}
 		summary = append(summary, fmt.Sprintf("level=%s", logger.GetLevel().String()))
 		summary = append(summary, fmt.Sprintf("format=%s", "text"))
@@ -224,6 +239,9 @@ func logStartupSummary(logger *logrus.Logger) {
 		}
 		if fixTrashAfterStacking {
 			summary = append(summary, "fix-trash-after-stacking=true")
+		}
+		if rawJpgPairs {
+			summary = append(summary, "raw-jpg-pairs=true")
 		}
 		if includeVideos {
 			summary = append(summary, "include-videos=true")
@@ -308,6 +326,26 @@ func LoadEnvForTesting() LoadEnvConfig {
 	if cronInterval == 0 && runMode == "cron" {
 		cronInterval = 86400
 	}
+	if !trashPollIntervalFlagSet {
+		if val := os.Getenv("TRASH_POLL_INTERVAL"); val != "" {
+			if intVal, err := strconv.Atoi(val); err == nil {
+				trashPollInterval = intVal
+			}
+		}
+	}
+	if trashPollInterval < 0 {
+		trashPollInterval = 0
+	}
+	if !newAssetsPollIntervalFlagSet {
+		if val := os.Getenv("NEW_ASSETS_POLL_INTERVAL"); val != "" {
+			if intVal, err := strconv.Atoi(val); err == nil {
+				newAssetsPollInterval = intVal
+			}
+		}
+	}
+	if newAssetsPollInterval < 0 {
+		newAssetsPollInterval = 0
+	}
 	if !resetStacks {
 		resetStacks = os.Getenv("RESET_STACKS") == "true"
 	}
@@ -353,6 +391,11 @@ func LoadEnvForTesting() LoadEnvConfig {
 	if !fixTrashAfterStackingFlagSet {
 		if envVal := os.Getenv("FIX_TRASH_AFTER_STACKING"); envVal != "" {
 			fixTrashAfterStacking = envVal == "true"
+		}
+	}
+	if !rawJpgPairsFlagSet {
+		if envVal := os.Getenv("RAW_JPG_PAIRS"); envVal != "" {
+			rawJpgPairs = envVal == "true"
 		}
 	}
 	if !includeVideosFlagSet {

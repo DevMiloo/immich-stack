@@ -231,7 +231,7 @@ func TestFindOrphanedRAWs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			orphans, kept, err := findOrphanedRAWs(tt.active, tt.criteria, "", "", tt.orphanExtensions, quietFixTrashLogger())
+			orphans, kept, err := findOrphanedRAWs(tt.active, tt.criteria, "", "", tt.orphanExtensions, false, quietFixTrashLogger())
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -253,8 +253,86 @@ func TestFindOrphanedRAWs(t *testing.T) {
 func TestFindOrphanedRAWsInvalidCriteria(t *testing.T) {
 	_, _, err := findOrphanedRAWs(
 		[]utils.TAsset{{ID: "d1", OriginalFileName: "a.dng"}},
-		`{"mode":"advanced"}`, "", "", "", quietFixTrashLogger())
+		`{"mode":"advanced"}`, "", "", "", false, quietFixTrashLogger())
 	if err == nil {
 		t.Fatal("expected an error for advanced criteria without groups or expression")
+	}
+}
+
+func TestFindOrphanedRAWsRawJpgPairs(t *testing.T) {
+	t0 := "2024-01-01T10:00:00.000000000Z"
+	asset := func(id, fileName, path string) utils.TAsset {
+		return utils.TAsset{
+			ID:               id,
+			OriginalFileName: fileName,
+			OriginalPath:     path,
+			LocalDateTime:    t0,
+		}
+	}
+
+	tests := []struct {
+		name        string
+		active      []utils.TAsset
+		wantOrphans []string
+	}{
+		{
+			name: "RAF in dirA is orphaned when matching JPG is only in dirB",
+			active: []utils.TAsset{
+				asset("rA", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF"),
+				asset("jB", "DSC_0001.JPG", "/photos/dirB/DSC_0001.JPG"),
+			},
+			wantOrphans: []string{"rA"},
+		},
+		{
+			name: "RAF with only ~2 JPG (different basename) or PNG (non-camera-developed) is orphaned",
+			active: []utils.TAsset{
+				asset("r1", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF"),
+				asset("e1", "DSC_0001~2.JPG", "/photos/dirA/DSC_0001~2.JPG"),
+				asset("p1", "DSC_0001.PNG", "/photos/dirA/DSC_0001.PNG"),
+			},
+			wantOrphans: []string{"r1"},
+		},
+		{
+			name: "extra RAW (DNG) in same directory as JPG+NEF is protected and not flagged as orphaned",
+			active: []utils.TAsset{
+				asset("j1", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG"),
+				asset("n1", "DSC_0001.NEF", "/photos/dirA/DSC_0001.NEF"),
+				asset("d1", "DSC_0001.DNG", "/photos/dirA/DSC_0001.DNG"),
+			},
+			wantOrphans: []string{},
+		},
+		{
+			name: "HEIC/HIF companion in same directory protects RAF",
+			active: []utils.TAsset{
+				asset("h1", "DSCF0001.HIF", "/photos/dirA/DSCF0001.HIF"),
+				asset("r1", "DSCF0001.RAF", "/photos/dirA/DSCF0001.RAF"),
+			},
+			wantOrphans: []string{},
+		},
+		{
+			name: "all-RAW bucket (NEF+DNG, no developed file) flags both as orphaned",
+			active: []utils.TAsset{
+				asset("n1", "DSC_0001.NEF", "/photos/dirA/DSC_0001.NEF"),
+				asset("d1", "DSC_0001.DNG", "/photos/dirA/DSC_0001.DNG"),
+			},
+			wantOrphans: []string{"n1", "d1"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orphans, _, err := findOrphanedRAWs(tt.active, "", "", "", "", true, quietFixTrashLogger())
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(orphans) != len(tt.wantOrphans) {
+				t.Fatalf("found %d orphans (%v), want %d (%v)", len(orphans), orphans, len(tt.wantOrphans), tt.wantOrphans)
+			}
+			for _, id := range tt.wantOrphans {
+				if _, ok := orphans[id]; !ok {
+					t.Fatalf("asset %s not flagged as orphan; got %v", id, orphans)
+				}
+			}
+		})
 	}
 }

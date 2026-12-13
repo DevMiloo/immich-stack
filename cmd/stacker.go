@@ -241,6 +241,9 @@ func runStackerOnce(client *immich.Client, logger *logrus.Logger, ownerID string
 	if err != nil {
 		logger.Fatalf("Error stacking assets: %v", err)
 	}
+	if rawJpgPairs {
+		stacks = stacker.FilterRawJpgPairs(stacks)
+	}
 
 	/**********************************************************************************************
 	** Process each candidate stack. When stackConcurrency > 1, multiple stacks are written in
@@ -248,6 +251,14 @@ func runStackerOnce(client *immich.Client, logger *logrus.Logger, ownerID string
 	** modify) stays ordered, only different stacks run concurrently. Default concurrency = 1
 	** preserves the historical sequential behavior. See issue #53.
 	**********************************************************************************************/
+	processStacksConcurrently(client, logger, stacks)
+}
+
+/**************************************************************************************************
+** processStacksConcurrently executes processStack across stacks using a bounded semaphore sized
+** by stackConcurrency. Shared by full stacking runs and fast incremental new-asset polling.
+**************************************************************************************************/
+func processStacksConcurrently(client *immich.Client, logger *logrus.Logger, stacks [][]utils.TAsset) {
 	concurrency := max(stackConcurrency, 1)
 	sem := make(chan struct{}, concurrency)
 	var wg sync.WaitGroup
@@ -386,6 +397,10 @@ func emitStackReport(logger *logrus.Logger, i int, total int, stack []utils.TAss
 ** @param logger - Logger instance for outputting status and errors
 **************************************************************************************************/
 func runCronLoopForAllUsers(apiKeys []string, apiURL string, logger *logrus.Logger) {
+	if trashPollInterval > 0 || newAssetsPollInterval > 0 {
+		runFastPollingCronLoop(apiKeys, apiURL, logger)
+		return
+	}
 	for {
 		for i, key := range apiKeys {
 			if i > 0 {

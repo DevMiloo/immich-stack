@@ -687,6 +687,7 @@ func (c *Client) FetchTrashedAssets(size int) ([]utils.TAsset, error) {
 				"withStacked":  true,
 				"withArchived": c.withArchived,
 				"withDeleted":  true,
+				"trashedAfter": "1970-01-01T00:00:00.000Z",
 			}, &response); err != nil {
 				c.logger.Errorf("Error fetching trashed assets: %v", err)
 				return nil, fmt.Errorf("error fetching trashed assets: %w", err)

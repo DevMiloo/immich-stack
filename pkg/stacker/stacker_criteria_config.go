@@ -73,3 +73,86 @@ func getCriteriaConfig(criteria string) (CriteriaConfig, error) {
 func ParseCriteria(criteria string) (CriteriaConfig, error) {
 	return getCriteriaConfig(criteria)
 }
+
+const maxWindowSafeDeltaMs = 12 * 60 * 60 * 1000 // 12 hours
+
+func isWindowSafeLocalDateTime(c utils.TCriteria) bool {
+	if c.Key != "localDateTime" {
+		return false
+	}
+	return c.Delta == nil || c.Delta.Milliseconds <= maxWindowSafeDeltaMs
+}
+
+func exprRequiresLocalDateTime(expr *utils.TCriteriaExpression) bool {
+	if expr == nil {
+		return false
+	}
+	if expr.Criteria != nil {
+		return isWindowSafeLocalDateTime(*expr.Criteria)
+	}
+	if expr.Operator == nil || len(expr.Children) == 0 {
+		return false
+	}
+	switch *expr.Operator {
+	case "AND":
+		for i := range expr.Children {
+			if exprRequiresLocalDateTime(&expr.Children[i]) {
+				return true
+			}
+		}
+		return false
+	case "OR":
+		for i := range expr.Children {
+			if !exprRequiresLocalDateTime(&expr.Children[i]) {
+				return false
+			}
+		}
+		return true
+	default:
+		return false
+	}
+}
+
+/**************************************************************************************************
+** UsesLocalDateTimeCriteria reports whether the configured criteria require matching
+** localDateTime (with delta <= 12h), guaranteeing that a +/- 25h capture-time window around a
+** newly uploaded or trashed asset contains every possible stacking companion.
+**************************************************************************************************/
+func UsesLocalDateTimeCriteria(criteria string) bool {
+	cfg, err := getCriteriaConfig(criteria)
+	if err != nil {
+		return false
+	}
+	switch cfg.Mode {
+	case "advanced":
+		if cfg.Expression != nil {
+			return exprRequiresLocalDateTime(cfg.Expression)
+		}
+		if len(cfg.Groups) == 0 {
+			return false
+		}
+		for _, g := range cfg.Groups {
+			if g.Operator != "" && g.Operator != "AND" {
+				return false
+			}
+			hasLocalDT := false
+			for _, c := range g.Criteria {
+				if isWindowSafeLocalDateTime(c) {
+					hasLocalDT = true
+					break
+				}
+			}
+			if !hasLocalDT {
+				return false
+			}
+		}
+		return true
+	default:
+		for _, c := range cfg.Legacy {
+			if isWindowSafeLocalDateTime(c) {
+				return true
+			}
+		}
+		return false
+	}
+}

@@ -19,6 +19,12 @@ services:
       - WITH_DELETED=${WITH_DELETED:-false}
       - RUN_MODE=${RUN_MODE:-once}
       - CRON_INTERVAL=${CRON_INTERVAL:-86400}
+      - TRASH_POLL_INTERVAL=${TRASH_POLL_INTERVAL:-0} # Fast incremental trash check in seconds in cron mode (e.g. 15)
+      - NEW_ASSETS_POLL_INTERVAL=${NEW_ASSETS_POLL_INTERVAL:-0} # Fast incremental new-upload stacking in seconds in cron mode (e.g. 60)
+      - RAW_JPG_PAIRS=${RAW_JPG_PAIRS:-false} # Strict 1-to-1 camera-developed + RAW pairing per directory & basename
+      - FIX_TRASH_AFTER_STACKING=${FIX_TRASH_AFTER_STACKING:-false}
+      - TRASH_ORPHANED_RAWS=${TRASH_ORPHANED_RAWS:-false}
+      - STACK_CONCURRENCY=${STACK_CONCURRENCY:-1}
       - LOG_LEVEL=${LOG_LEVEL:-info} # Options: trace, debug, info, warn, error
       - LOG_FORMAT=${LOG_FORMAT:-text} # Options: text, json
       - LOG_FILE=${LOG_FILE} # Optional: Set to /app/logs/immich-stack.log to enable file logging

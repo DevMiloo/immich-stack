@@ -121,7 +121,7 @@ func fixTrashForAPIKey(key string, logger *logrus.Logger) {
 	**********************************************************************************************/
 	logger.Infof("🔍 Analyzing %d trashed assets against %d active assets...", len(trashedAssets), len(activeAssets))
 	assetsToTrash, triggeredBy, replacedCount, err := findStackRelatedAssets(
-		trashedAssets, activeAssets, criteria, parentFilenamePromote, parentExtPromote, logger)
+		trashedAssets, activeAssets, criteria, parentFilenamePromote, parentExtPromote, rawJpgPairs, logger)
 	if err != nil {
 		logger.Errorf("Error using stacker criteria: %v", err)
 		return
@@ -132,7 +132,7 @@ func fixTrashForAPIKey(key string, logger *logrus.Logger) {
 
 	if trashOrphanedRAWs {
 		logger.Info("🔍 Looking for orphaned RAW files...")
-		orphanedRAWs, keptStackedRAWCount, err := findOrphanedRAWs(activeAssets, criteria, parentFilenamePromote, parentExtPromote, rawOrphanExtensions, logger)
+		orphanedRAWs, keptStackedRAWCount, err := findOrphanedRAWs(activeAssets, criteria, parentFilenamePromote, parentExtPromote, rawOrphanExtensions, rawJpgPairs, logger)
 		if err != nil {
 			logger.Errorf("Error detecting orphaned RAW files (continuing with pass 1 results): %v", err)
 		}
