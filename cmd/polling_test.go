@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/majorfi/immich-stack/pkg/utils"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -112,18 +114,23 @@ func TestNextScheduleWake(t *testing.T) {
 ** permanent delete 404, bidirectional co-restore, immediate re-stacking, and dry-run stability).
 **************************************************************************************************/
 type fakeImmichServer struct {
-	mu               sync.Mutex
-	assets           map[string]utils.TAsset
-	trashedBatchIDs  [][]string
-	restoredBatchIDs [][]string
-	createdStacks    [][]string
-	deletedStacks    []string
-	windowSearches   int
+	mu                     sync.Mutex
+	assets                 map[string]utils.TAsset
+	missingAssetStatusCode int
+	missingAssetBody       string
+	trashedBatchIDs        [][]string
+	restoredBatchIDs       [][]string
+	createdStacks          [][]string
+	deletedStacks          []string
+	windowSearches         int
+	assetGetCalls          int
 }
 
 func newFakeImmichServer(initial []utils.TAsset) (*fakeImmichServer, *httptest.Server) {
 	f := &fakeImmichServer{
-		assets: make(map[string]utils.TAsset, len(initial)),
+		assets:                 make(map[string]utils.TAsset, len(initial)),
+		missingAssetStatusCode: http.StatusNotFound,
+		missingAssetBody:       `{"message":"Not found"}`,
 	}
 	for _, a := range initial {
 		f.assets[a.ID] = a
@@ -163,11 +170,12 @@ func newFakeImmichServer(initial []utils.TAsset) (*fakeImmichServer, *httptest.S
 			})
 
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/api/assets/"):
+			f.assetGetCalls++
 			id := strings.TrimPrefix(r.URL.Path, "/api/assets/")
 			a, ok := f.assets[id]
 			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"message":"Not found"}`))
+				w.WriteHeader(f.missingAssetStatusCode)
+				_, _ = w.Write([]byte(f.missingAssetBody))
 				return
 			}
 			_ = json.NewEncoder(w).Encode(a)
@@ -387,6 +395,41 @@ func TestPollTrashOnceBidirectionalRestoreAndPermanentDelete(t *testing.T) {
 		assert.Empty(t, fake.restoredBatchIDs)
 		assert.Empty(t, fake.createdStacks)
 		assert.Equal(t, map[string]bool{"r1": true}, state.seenTrashed)
+	})
+
+	t.Run("permanently deleted asset (400 Not found or no asset.read access) is pruned from seenTrashed without retry warnings", func(t *testing.T) {
+		fake, srv := newFakeImmichServer([]utils.TAsset{
+			// j1 was permanently deleted from Immich Trash (returns 400); r1 still in trash.
+			{ID: "r1", OriginalFileName: "DSC_0001.RAF", OriginalPath: "/photos/dirA/DSC_0001.RAF", LocalDateTime: t0, OwnerID: "u1", IsTrashed: true},
+		})
+		fake.missingAssetStatusCode = http.StatusBadRequest
+		fake.missingAssetBody = `{"message":"Not found or no asset.read access","error":"Bad Request","statusCode":400}`
+		defer srv.Close()
+		setupPollingTestGlobals(t, srv.URL, false)
+
+		var logBuf bytes.Buffer
+		logger := logrus.New()
+		logger.SetOutput(&logBuf)
+		logger.SetLevel(logrus.WarnLevel)
+
+		state := &userPollState{
+			ownerID:     "u1",
+			userLabel:   "Test User",
+			seenTrashed: map[string]bool{"j1": true, "r1": true},
+		}
+
+		pollTrashOnceForUser("test-key", state, logger)
+
+		assert.Empty(t, fake.restoredBatchIDs)
+		assert.Empty(t, fake.createdStacks)
+		assert.Equal(t, map[string]bool{"r1": true}, state.seenTrashed)
+		assert.Equal(t, 1, fake.assetGetCalls)
+		assert.Empty(t, logBuf.String(), "permanent deletion must not emit retry warnings")
+
+		// Next tick must not re-query the pruned asset.
+		pollTrashOnceForUser("test-key", state, logger)
+		assert.Equal(t, 1, fake.assetGetCalls)
+		assert.Empty(t, logBuf.String())
 	})
 
 	t.Run("dry-run cascade does not trigger a false restore on the next tick", func(t *testing.T) {

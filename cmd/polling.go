@@ -344,7 +344,7 @@ func restackRestoredAssets(key string, state *userPollState, restored []utils.TA
 ** handleTrashRestores inspects IDs that disappeared from trash since the previous tick when
 ** --raw-jpg-pairs is enabled:
 **   1. Calls GET /assets/{id} to distinguish active restores (!IsTrashed) from permanent deletes
-**      (404 or still trashed).
+**      (404 / 400 "Not found or no asset.read access", or still trashed).
 **   2. Co-restores any paired opposite-category companion still sitting in trashedAssets via
 **      POST /trash/restore/assets (respecting DRY_RUN).
 **   3. Removes restored IDs from updatedSeen / newlyTrashed / trashedAssets and immediately

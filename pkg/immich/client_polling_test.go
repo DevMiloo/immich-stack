@@ -155,6 +155,16 @@ func TestGetAssetOrNil(t *testing.T) {
 			return http.StatusOK, `{"id":"restored-1","originalFileName":"DSC_0001.JPG","isTrashed":false}`
 		case "/api/assets/deleted-404":
 			return http.StatusNotFound, `{"message":"Asset not found"}`
+		case "/api/assets/deleted-400":
+			return http.StatusBadRequest, `{"message":"Not found or no asset.read access","error":"Bad Request","statusCode":400}`
+		case "/api/assets/deleted-400-minimal":
+			return http.StatusBadRequest, `{"message":"Not found or no asset.read access"}`
+		case "/api/assets/bad-request-400":
+			return http.StatusBadRequest, `{"message":"Invalid UUID","error":"Bad Request","statusCode":400}`
+		case "/api/assets/bad-request-array-400":
+			return http.StatusBadRequest, `{"message":["id must be a UUID"],"error":"Bad Request","statusCode":400}`
+		case "/api/assets/forbidden-403":
+			return http.StatusForbidden, `{"message":"Missing required permission","error":"Forbidden","statusCode":403}`
 		case "/api/assets/error-500":
 			return http.StatusInternalServerError, `{"message":"boom"}`
 		default:
@@ -180,6 +190,32 @@ func TestGetAssetOrNil(t *testing.T) {
 	t.Run("returns nil,nil on 404 permanent delete", func(t *testing.T) {
 		asset, err := client.GetAssetOrNil("deleted-404")
 		require.NoError(t, err)
+		assert.Nil(t, asset)
+	})
+
+	t.Run("returns nil,nil on 400 Not found or no asset.read access", func(t *testing.T) {
+		asset, err := client.GetAssetOrNil("deleted-400")
+		require.NoError(t, err)
+		assert.Nil(t, asset)
+
+		asset, err = client.GetAssetOrNil("deleted-400-minimal")
+		require.NoError(t, err)
+		assert.Nil(t, asset)
+	})
+
+	t.Run("propagates unrelated 400 errors", func(t *testing.T) {
+		asset, err := client.GetAssetOrNil("bad-request-400")
+		require.Error(t, err)
+		assert.Nil(t, asset)
+
+		asset, err = client.GetAssetOrNil("bad-request-array-400")
+		require.Error(t, err)
+		assert.Nil(t, asset)
+	})
+
+	t.Run("propagates 403 permission errors", func(t *testing.T) {
+		asset, err := client.GetAssetOrNil("forbidden-403")
+		require.Error(t, err)
 		assert.Nil(t, asset)
 	})
 

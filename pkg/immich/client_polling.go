@@ -8,11 +8,13 @@
 package immich
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/majorfi/immich-stack/pkg/utils"
@@ -196,15 +198,42 @@ func (c *Client) FetchAssetsInWindows(size int, windows []TimeWindow) ([]utils.T
 }
 
 /**************************************************************************************************
+** isAssetNotFound reports whether an error from GET /assets/{id} indicates the asset no longer
+** exists. Immich returns 404 Not Found on some versions and 400 Bad Request with
+** {"message":"Not found or no asset.read access"} when an asset has been permanently deleted from
+** Trash (Immich's access guard uses 400 for missing assets, while missing API key permissions
+** return 403 Forbidden). Other 400 responses (e.g. malformed UUIDs) remain errors.
+**************************************************************************************************/
+func isAssetNotFound(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.StatusCode == http.StatusNotFound {
+		return true
+	}
+	if apiErr.StatusCode == http.StatusBadRequest {
+		var payload struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal([]byte(apiErr.Body), &payload) == nil {
+			return strings.Contains(strings.ToLower(payload.Message), "not found or no asset.read access")
+		}
+		return strings.Contains(strings.ToLower(apiErr.Body), "not found or no asset.read access")
+	}
+	return false
+}
+
+/**************************************************************************************************
 ** GetAssetOrNil fetches a single asset via GET /assets/{id} with transient upstream retries.
-** Returns (nil, nil) when Immich responds with 404 Not Found (e.g. the asset was permanently
-** deleted from trash), allowing callers to distinguish permanent deletion from a restore.
+** Returns (nil, nil) when Immich reports the asset as missing (404 Not Found, or 400 Bad Request
+** with "Not found or no asset.read access", which Immich returns when an asset is permanently
+** deleted from Trash), allowing callers to distinguish permanent deletion from a restore.
 **************************************************************************************************/
 func (c *Client) GetAssetOrNil(assetID string) (*utils.TAsset, error) {
 	asset, err := c.getAssetWithRetry(assetID, 4)
 	if err != nil {
-		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+		if isAssetNotFound(err) {
 			return nil, nil
 		}
 		return nil, err
