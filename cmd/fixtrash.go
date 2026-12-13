@@ -100,6 +100,12 @@ func fixTrashForAPIKey(key string, logger *logrus.Logger) {
 		logger.Errorf("Error fetching stacks: %v", err)
 		return
 	}
+	for i := range trashedAssets {
+		if st, ok := existingStacks[trashedAssets[i].ID]; ok {
+			stCopy := st
+			trashedAssets[i].Stack = &stCopy
+		}
+	}
 
 	allAssets, err := client.FetchAssets(1000, existingStacks)
 	if err != nil {
@@ -219,5 +225,24 @@ func logTrashSummary(logger *logrus.Logger, assetsToTrash map[string]utils.TAsse
 		for ext, count := range extensionCount {
 			logger.Debugf("   - %s files: %d", strings.ToUpper(strings.TrimPrefix(ext, ".")), count)
 		}
+	}
+}
+
+/**************************************************************************************************
+** logRestoreSummary prints the trashed companion assets about to be co-restored, grouped by the
+** user-restored asset that triggered each co-restore.
+**************************************************************************************************/
+func logRestoreSummary(logger *logrus.Logger, companionsToRestore map[string]utils.TAsset, restoredBy map[string]string) {
+	if !logger.IsLevelEnabled(logrus.InfoLevel) {
+		return
+	}
+	logger.Infof("📋 Summary of companion assets to co-restore (%d):", len(companionsToRestore))
+	groupedByTrigger := make(map[string][]string)
+	for id, asset := range companionsToRestore {
+		trigger := restoredBy[id]
+		groupedByTrigger[trigger] = append(groupedByTrigger[trigger], asset.OriginalFileName)
+	}
+	for trigger, names := range groupedByTrigger {
+		logger.Infof("\t%s (restored): %s\n", trigger, strings.Join(names, ", "))
 	}
 }

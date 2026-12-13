@@ -70,17 +70,49 @@ func sameCaptureTime(a, b string) bool {
 	return diff <= time.Second
 }
 
+type dirBasenameKey struct {
+	dir      string
+	basename string
+}
+
+/**************************************************************************************************
+** hasActiveDevelopedCopyInBucket reports whether an active camera-developed asset already exists
+** in the same (OriginalPath dir, exact basename) bucket with the same capture time. Used when
+** --raw-jpg-pairs is enabled so case or developed-extension variants (e.g. .JPG vs .jpg/.HEIC) in
+** the same folder also suppress cascading to the paired RAW.
+**************************************************************************************************/
+func hasActiveDevelopedCopyInBucket(trashed utils.TAsset, activeDevByBucket map[dirBasenameKey][]utils.TAsset) bool {
+	key := dirBasenameKey{
+		dir:      stacker.AssetDir(trashed),
+		basename: stacker.AssetBasename(trashed),
+	}
+	if key.basename == "" {
+		return false
+	}
+	for _, active := range activeDevByBucket[key] {
+		if sameCaptureTime(active.LocalDateTime, trashed.LocalDateTime) {
+			return true
+		}
+	}
+	return false
+}
+
 /**************************************************************************************************
 ** findStackRelatedAssets finds the active assets that would stack with a trashed asset and
 ** should therefore follow it into the trash. Trashed assets that still have an active copy
 ** (same filename and capture time) are excluded first, then a single StackBy run over the
 ** remaining trashed assets plus all active assets yields the groups to cascade.
 **
+** When rawJpgPairs is true, cascading is strictly ONE-WAY (camera-developed -> RAW only):
+** trashed RAW (or other non-camera-developed) assets never act as triggers and active developed
+** assets are never marked for trash.
+**
 ** @param trashedAssets - Assets currently in the trash
 ** @param activeAssets - Assets not in the trash
 ** @param criteria - Stacking criteria JSON (empty = defaults)
 ** @param parentFilenamePromote - Parent promotion list (shared with the stacker command)
 ** @param parentExtPromote - Extension promotion list (shared with the stacker command)
+** @param rawJpgPairs - Enforce 1-to-1 camera-developed + RAW pairing and one-way cascading
 ** @param logger - For debug traces
 ** @return map[string]utils.TAsset - Active assets to trash, by ID
 ** @return map[string]string - Trashed filename that triggered each asset, by ID
@@ -100,14 +132,28 @@ func findStackRelatedAssets(
 	triggeredBy := make(map[string]string)
 
 	activeByFilename := make(map[string][]utils.TAsset)
+	var activeDevByBucket map[dirBasenameKey][]utils.TAsset
+	if rawJpgPairs {
+		activeDevByBucket = make(map[dirBasenameKey][]utils.TAsset)
+	}
 	for _, asset := range activeAssets {
 		activeByFilename[asset.OriginalFileName] = append(activeByFilename[asset.OriginalFileName], asset)
+		if rawJpgPairs && stacker.IsCameraDevelopedFile(asset.OriginalFileName) {
+			if base := stacker.AssetBasename(asset); base != "" {
+				key := dirBasenameKey{dir: stacker.AssetDir(asset), basename: base}
+				activeDevByBucket[key] = append(activeDevByBucket[key], asset)
+			}
+		}
 	}
 
 	replacedCount := 0
 	triggers := make([]utils.TAsset, 0, len(trashedAssets))
 	for _, trashed := range trashedAssets {
-		if hasActiveCopy(trashed, activeByFilename, rawJpgPairs) {
+		if rawJpgPairs && !stacker.IsCameraDevelopedFile(trashed.OriginalFileName) {
+			logger.Debugf("  ⏭️  Skipping %s - non-developed files do not cascade under --raw-jpg-pairs", trashed.OriginalFileName)
+			continue
+		}
+		if hasActiveCopy(trashed, activeByFilename, rawJpgPairs) || (rawJpgPairs && hasActiveDevelopedCopyInBucket(trashed, activeDevByBucket)) {
 			logger.Debugf("  🔄 Skipping %s - an active copy with the same capture time exists", trashed.OriginalFileName)
 			replacedCount++
 			continue
@@ -139,13 +185,13 @@ func findStackRelatedAssets(
 	}
 
 	/**********************************************************************************************
-	** Within combined, trashed assets are exactly the triggers: activeAssets are non-trashed
-	** by contract and replaced trashed assets were excluded above.
+	** Within combined, trashed assets are the triggers: activeAssets are non-trashed by contract
+	** and replaced (or non-developed, under rawJpgPairs) trashed assets were excluded above.
 	**********************************************************************************************/
 	for _, stack := range stacks {
 		triggerName := ""
 		for _, asset := range stack {
-			if asset.IsTrashed {
+			if asset.IsTrashed && (!rawJpgPairs || stacker.IsCameraDevelopedFile(asset.OriginalFileName)) {
 				triggerName = asset.OriginalFileName
 				break
 			}
@@ -155,6 +201,9 @@ func findStackRelatedAssets(
 		}
 		for _, asset := range stack {
 			if asset.IsTrashed {
+				continue
+			}
+			if rawJpgPairs && !stacker.IsRAWFile(asset.OriginalFileName) {
 				continue
 			}
 			if asset.IsArchived {
@@ -167,4 +216,115 @@ func findStackRelatedAssets(
 		}
 	}
 	return assetsToTrash, triggeredBy, replacedCount, nil
+}
+
+/**************************************************************************************************
+** findCompanionsToRestore finds trashed opposite-category companions (developed <-> RAW) that
+** pair 1-to-1 with user-restored assets in the same (OriginalPath dir, exact basename) bucket
+** under the configured capture criteria. Used by bidirectional restore in fast trash polling when
+** --raw-jpg-pairs is enabled.
+**
+** @param restoredAssets - Active (!IsTrashed) assets just restored from trash by the user
+** @param trashedAssets - Assets currently remaining in trash (IsTrashed)
+** @param criteria - Stacking criteria JSON (empty = defaults)
+** @param parentFilenamePromote - Parent promotion list
+** @param parentExtPromote - Extension promotion list
+** @param logger - For debug traces
+** @return map[string]utils.TAsset - Trashed companions to co-restore, by ID
+** @return map[string]string - Restored filename that triggered each co-restore, by ID
+** @return error - Any error from the stacker
+**************************************************************************************************/
+func findCompanionsToRestore(
+	restoredAssets []utils.TAsset,
+	trashedAssets []utils.TAsset,
+	criteria string,
+	parentFilenamePromote string,
+	parentExtPromote string,
+	logger *logrus.Logger,
+) (map[string]utils.TAsset, map[string]string, error) {
+	companions := make(map[string]utils.TAsset)
+	restoredBy := make(map[string]string)
+
+	eligibleRestored := make([]utils.TAsset, 0, len(restoredAssets))
+	for _, a := range restoredAssets {
+		if !a.IsTrashed && (stacker.IsCameraDevelopedFile(a.OriginalFileName) || stacker.IsRAWFile(a.OriginalFileName)) {
+			eligibleRestored = append(eligibleRestored, a)
+		}
+	}
+	eligibleTrashed := make([]utils.TAsset, 0, len(trashedAssets))
+	for _, a := range trashedAssets {
+		if a.IsTrashed && (stacker.IsCameraDevelopedFile(a.OriginalFileName) || stacker.IsRAWFile(a.OriginalFileName)) {
+			eligibleTrashed = append(eligibleTrashed, a)
+		}
+	}
+	if len(eligibleRestored) == 0 || len(eligibleTrashed) == 0 {
+		return companions, restoredBy, nil
+	}
+
+	combined := make([]utils.TAsset, 0, len(eligibleRestored)+len(eligibleTrashed))
+	combined = append(combined, eligibleRestored...)
+	combined = append(combined, eligibleTrashed...)
+
+	quietLogger := logrus.New()
+	quietLogger.SetOutput(io.Discard)
+	stacks, err := stacker.StackBy(combined, criteria, parentFilenamePromote, parentExtPromote, quietLogger)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	buckets := stacker.PartitionRawJpgBuckets(stacks)
+	for _, bucket := range buckets {
+		restoredDev := 0
+		restoredRaw := 0
+		for _, a := range bucket {
+			if a.IsTrashed {
+				continue
+			}
+			if stacker.IsCameraDevelopedFile(a.OriginalFileName) {
+				restoredDev++
+			} else if stacker.IsRAWFile(a.OriginalFileName) {
+				restoredRaw++
+			}
+		}
+
+		needTrashedRaw := restoredDev > restoredRaw
+		needTrashedDev := restoredRaw > restoredDev
+		if !needTrashedRaw && !needTrashedDev {
+			continue
+		}
+
+		candidateBucket := make([]utils.TAsset, 0, len(bucket))
+		for _, a := range bucket {
+			if !a.IsTrashed {
+				candidateBucket = append(candidateBucket, a)
+				continue
+			}
+			if needTrashedRaw && stacker.IsRAWFile(a.OriginalFileName) {
+				candidateBucket = append(candidateBucket, a)
+			} else if needTrashedDev && stacker.IsCameraDevelopedFile(a.OriginalFileName) {
+				candidateBucket = append(candidateBucket, a)
+			}
+		}
+
+		pairs := stacker.FilterRawJpgPairs([][]utils.TAsset{candidateBucket})
+		for _, pair := range pairs {
+			if len(pair) != 2 {
+				continue
+			}
+			if pair[0].IsTrashed == pair[1].IsTrashed {
+				continue
+			}
+			var trigger, companion utils.TAsset
+			if !pair[0].IsTrashed {
+				trigger, companion = pair[0], pair[1]
+			} else {
+				trigger, companion = pair[1], pair[0]
+			}
+			companions[companion.ID] = companion
+			restoredBy[companion.ID] = trigger.OriginalFileName
+			logger.Debugf("  ♻️  %s (in trash → will co-restore with %s)", companion.OriginalFileName, trigger.OriginalFileName)
+		}
+	}
+
+	return companions, restoredBy, nil
 }

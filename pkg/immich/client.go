@@ -764,6 +764,44 @@ func (c *Client) TrashAssets(assetIDs []string) error {
 }
 
 /**************************************************************************************************
+** RestoreAssets restores the specified assets from trash using POST /trash/restore/assets,
+** batched by trashBatchSize IDs per request. In dry run mode, it only logs the action without
+** making changes.
+**
+** @param assetIDs - Array of asset IDs to restore from trash
+** @return error - Any error that occurred during the operation
+**************************************************************************************************/
+func (c *Client) RestoreAssets(assetIDs []string) error {
+	if len(assetIDs) == 0 {
+		return nil
+	}
+
+	if c.dryRun {
+		c.logger.Infof("♻️  Restoring %d assets from trash... (dry run)", len(assetIDs))
+		for _, assetID := range assetIDs {
+			c.logger.Debugf("\t- Asset ID: %s", assetID)
+		}
+		return nil
+	}
+
+	for start := 0; start < len(assetIDs); start += trashBatchSize {
+		end := min(start+trashBatchSize, len(assetIDs))
+		if err := c.doRequest(http.MethodPost, "/trash/restore/assets", map[string]interface{}{
+			"ids": assetIDs[start:end],
+		}, nil); err != nil {
+			c.logger.Errorf("Error restoring assets from trash: %v", err)
+			return fmt.Errorf("error restoring assets from trash (%d/%d done): %w", start, len(assetIDs), err)
+		}
+		if len(assetIDs) > trashBatchSize {
+			c.logger.Debugf("♻️  Restore batch %d-%d of %d done", start+1, end, len(assetIDs))
+		}
+	}
+
+	c.logger.Infof("♻️  Restoring %d assets from trash... done", len(assetIDs))
+	return nil
+}
+
+/**************************************************************************************************
 ** FetchAlbums fetches all albums for the authenticated user.
 **
 ** @return []utils.TAlbum - List of albums

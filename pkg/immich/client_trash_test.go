@@ -141,6 +141,62 @@ func TestTrashAssetsStopsOnBatchError(t *testing.T) {
 }
 
 /************************************************************************************************
+** Tests for RestoreAssets batching and dry-run
+************************************************************************************************/
+
+func TestRestoreAssetsBatchesLargeSets(t *testing.T) {
+	transport := &recordingTransport{}
+	client := newTrashTestClient(transport, false)
+	ids := makeAssetIDs(2500)
+
+	err := client.RestoreAssets(ids)
+
+	require.NoError(t, err)
+	require.Len(t, transport.requests, 3)
+	assert.Len(t, transport.requests[0].payload.IDs, 1000)
+	assert.Len(t, transport.requests[1].payload.IDs, 1000)
+	assert.Len(t, transport.requests[2].payload.IDs, 500)
+
+	var sent []string
+	for _, req := range transport.requests {
+		assert.Equal(t, http.MethodPost, req.method)
+		assert.Equal(t, "/api/trash/restore/assets", req.path)
+		sent = append(sent, req.payload.IDs...)
+	}
+	assert.Equal(t, ids, sent, "batches must cover all IDs in order")
+}
+
+func TestRestoreAssetsDryRunMakesNoRequests(t *testing.T) {
+	transport := &recordingTransport{}
+	client := newTrashTestClient(transport, true)
+
+	err := client.RestoreAssets([]string{"a", "b"})
+
+	require.NoError(t, err)
+	assert.Empty(t, transport.requests)
+}
+
+func TestRestoreAssetsEmptyInput(t *testing.T) {
+	transport := &recordingTransport{}
+	client := newTrashTestClient(transport, false)
+
+	err := client.RestoreAssets(nil)
+
+	require.NoError(t, err)
+	assert.Empty(t, transport.requests)
+}
+
+func TestRestoreAssetsStopsOnBatchError(t *testing.T) {
+	transport := &recordingTransport{statuses: []int{http.StatusOK, http.StatusInternalServerError}}
+	client := newTrashTestClient(transport, false)
+
+	err := client.RestoreAssets(makeAssetIDs(2500))
+
+	require.Error(t, err)
+	assert.Len(t, transport.requests, 2, "third batch must not be attempted after a failure")
+}
+
+/************************************************************************************************
 ** Tests for FetchTrashedAssets flag forwarding
 ************************************************************************************************/
 

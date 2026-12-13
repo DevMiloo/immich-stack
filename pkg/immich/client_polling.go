@@ -8,6 +8,7 @@
 package immich
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -195,9 +196,27 @@ func (c *Client) FetchAssetsInWindows(size int, windows []TimeWindow) ([]utils.T
 }
 
 /**************************************************************************************************
+** GetAssetOrNil fetches a single asset via GET /assets/{id} with transient upstream retries.
+** Returns (nil, nil) when Immich responds with 404 Not Found (e.g. the asset was permanently
+** deleted from trash), allowing callers to distinguish permanent deletion from a restore.
+**************************************************************************************************/
+func (c *Client) GetAssetOrNil(assetID string) (*utils.TAsset, error) {
+	asset, err := c.getAssetWithRetry(assetID, 4)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &asset, nil
+}
+
+/**************************************************************************************************
 ** EnrichAssetsWithStacks populates asset.Stack for a small slice of candidate assets using
-** targeted GET /assets/{id} lookups (reusing phase1Lookups) instead of fetching all stacks in
-** the library via GET /stacks.
+** targeted GET /assets/{id} lookups (Phase 1) plus GET /stacks?primaryAssetId=X (Phase 2) for
+** discovered primaries and unstacked candidates, ensuring stack.Assets contains the complete
+** authoritative member list (and recovering archived primaries) without calling GET /stacks.
 **************************************************************************************************/
 func (c *Client) EnrichAssetsWithStacks(assets []utils.TAsset) []utils.TAsset {
 	if len(assets) == 0 {
@@ -210,9 +229,33 @@ func (c *Client) EnrichAssetsWithStacks(assets []utils.TAsset) []utils.TAsset {
 	}
 
 	concurrency := max(c.stackConcurrency, 10)
-	stacksByID, _, failed := c.phase1Lookups(ids, concurrency)
+	stacksByID, noStackIDs, failed := c.phase1Lookups(ids, concurrency)
 	if failed > 0 {
 		c.logger.Debugf("EnrichAssetsWithStacks: %d/%d per-asset lookups failed", failed, len(ids))
+	}
+
+	// Query /stacks?primaryAssetId=X for both discovered primary IDs (to obtain complete
+	// stack.Assets even if a sibling was outside the candidate slice) and noStackIDs (to recover
+	// archived primaries whose /assets/{id} response strips stack info).
+	seenLookup := make(map[string]bool, len(noStackIDs)+len(stacksByID))
+	lookupIDs := make([]string, 0, len(noStackIDs)+len(stacksByID))
+	for _, id := range noStackIDs {
+		if id != "" && !seenLookup[id] {
+			seenLookup[id] = true
+			lookupIDs = append(lookupIDs, id)
+		}
+	}
+	for _, st := range stacksByID {
+		if st.PrimaryAssetID != "" && !seenLookup[st.PrimaryAssetID] {
+			seenLookup[st.PrimaryAssetID] = true
+			lookupIDs = append(lookupIDs, st.PrimaryAssetID)
+		}
+	}
+	if len(lookupIDs) > 0 {
+		_, p2Failed := c.phase2Fallback(lookupIDs, concurrency, stacksByID)
+		if p2Failed > 0 {
+			c.logger.Debugf("EnrichAssetsWithStacks: %d/%d primary stack lookups failed", p2Failed, len(lookupIDs))
+		}
 	}
 
 	stacksByAssetID := make(map[string]utils.TStack)

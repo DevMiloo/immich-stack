@@ -366,6 +366,40 @@ func TestFindStackRelatedAssetsRawJpgPairs(t *testing.T) {
 			},
 			wantToTrash: []string{},
 		},
+		{
+			name: "one-way cascade: trashing paired RAF leaves active JPG untouched (and does not count as replaced)",
+			trashed: []utils.TAsset{
+				stacked(asset("rTrashed", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", true), "s1"),
+			},
+			active: []utils.TAsset{
+				stacked(asset("jActive", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false), "s1"),
+			},
+			wantToTrash:  []string{},
+			wantReplaced: 0,
+		},
+		{
+			name: "one-way cascade: daily full sweep with unstacked trashed ARW and active JPG leaves JPG untouched",
+			trashed: []utils.TAsset{
+				asset("rTrashed", "DSC_0001.ARW", "/photos/dirA/DSC_0001.ARW", true),
+			},
+			active: []utils.TAsset{
+				asset("jActive", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false),
+			},
+			wantToTrash:  []string{},
+			wantReplaced: 0,
+		},
+		{
+			name: "active developed variant (HEIC) in same (dir, basename) suppresses cascade to RAW",
+			trashed: []utils.TAsset{
+				asset("jTrashed", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", true),
+			},
+			active: []utils.TAsset{
+				asset("hActive", "DSC_0001.HEIC", "/photos/dirA/DSC_0001.HEIC", false),
+				asset("rActive", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", false),
+			},
+			wantToTrash:  []string{},
+			wantReplaced: 1,
+		},
 	}
 
 	for _, tt := range tests {
@@ -384,6 +418,113 @@ func TestFindStackRelatedAssetsRawJpgPairs(t *testing.T) {
 			for _, id := range tt.wantToTrash {
 				if _, ok := toTrash[id]; !ok {
 					t.Fatalf("asset %s not marked for trash; got %v", id, toTrash)
+				}
+			}
+		})
+	}
+}
+
+func TestFindCompanionsToRestore(t *testing.T) {
+	t0 := "2024-01-01T10:00:00.000000000Z"
+	asset := func(id, fileName, path string, trashed bool) utils.TAsset {
+		return utils.TAsset{
+			ID:               id,
+			OriginalFileName: fileName,
+			OriginalPath:     path,
+			LocalDateTime:    t0,
+			IsTrashed:        trashed,
+		}
+	}
+	stacked := func(a utils.TAsset, stackID string) utils.TAsset {
+		a.Stack = &utils.TStack{ID: stackID}
+		return a
+	}
+
+	tests := []struct {
+		name           string
+		restored       []utils.TAsset
+		trashed        []utils.TAsset
+		wantCompanions []string
+		wantRestoredBy map[string]string
+	}{
+		{
+			name:           "restored JPG co-restores trashed RAF in same directory",
+			restored:       []utils.TAsset{asset("j1", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false)},
+			trashed:        []utils.TAsset{asset("r1", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", true)},
+			wantCompanions: []string{"r1"},
+			wantRestoredBy: map[string]string{"r1": "DSC_0001.JPG"},
+		},
+		{
+			name:           "restored RAF co-restores trashed JPG in same directory (bidirectional)",
+			restored:       []utils.TAsset{asset("r1", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", false)},
+			trashed:        []utils.TAsset{asset("j1", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", true)},
+			wantCompanions: []string{"j1"},
+			wantRestoredBy: map[string]string{"j1": "DSC_0001.RAF"},
+		},
+		{
+			name:     "does not co-restore across different directories",
+			restored: []utils.TAsset{asset("jA", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false)},
+			trashed:  []utils.TAsset{asset("rB", "DSC_0001.RAF", "/photos/dirB/DSC_0001.RAF", true)},
+		},
+		{
+			name:     "does not co-restore different basename (~2 edit)",
+			restored: []utils.TAsset{asset("e1", "DSC_0001~2.JPG", "/photos/dirA/DSC_0001~2.JPG", false)},
+			trashed:  []utils.TAsset{asset("r1", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", true)},
+		},
+		{
+			name:     "does not co-restore RAW+RAW when RAF is restored and only DNG is in trash",
+			restored: []utils.TAsset{asset("r1", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", false)},
+			trashed:  []utils.TAsset{asset("d1", "DSC_0001.DNG", "/photos/dirA/DSC_0001.DNG", true)},
+		},
+		{
+			name: "simultaneously restored JPG+RAF does not pull extra trashed copy from same directory",
+			restored: []utils.TAsset{
+				asset("j1", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false),
+				asset("r1", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", false),
+			},
+			trashed: []utils.TAsset{
+				asset("j2", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", true),
+				asset("r2", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", true),
+			},
+		},
+		{
+			name:     "unrelated trashed JPG in same bucket never steals trashed RAF from restored JPG",
+			restored: []utils.TAsset{asset("j2", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false)},
+			trashed: []utils.TAsset{
+				asset("j1", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", true),
+				asset("r1", "DSC_0001.RAF", "/photos/dirA/DSC_0001.RAF", true),
+			},
+			wantCompanions: []string{"r1"},
+		},
+		{
+			name:     "prefers matching Stack.ID companion when multiple trashed RAWs exist",
+			restored: []utils.TAsset{stacked(asset("j1", "DSC_0001.JPG", "/photos/dirA/DSC_0001.JPG", false), "s1")},
+			trashed: []utils.TAsset{
+				asset("d1", "DSC_0001.DNG", "/photos/dirA/DSC_0001.DNG", true),
+				stacked(asset("n1", "DSC_0001.NEF", "/photos/dirA/DSC_0001.NEF", true), "s1"),
+			},
+			wantCompanions: []string{"n1"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, restoredBy, err := findCompanionsToRestore(
+				tt.restored, tt.trashed, "", "", "", quietFixTrashLogger())
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(got) != len(tt.wantCompanions) {
+				t.Fatalf("got %d companions (%v), want %d (%v)", len(got), got, len(tt.wantCompanions), tt.wantCompanions)
+			}
+			for _, id := range tt.wantCompanions {
+				if _, ok := got[id]; !ok {
+					t.Fatalf("expected companion %s in %v", id, got)
+				}
+			}
+			for id, wantTrigger := range tt.wantRestoredBy {
+				if restoredBy[id] != wantTrigger {
+					t.Fatalf("restoredBy[%s] = %q, want %q", id, restoredBy[id], wantTrigger)
 				}
 			}
 		})

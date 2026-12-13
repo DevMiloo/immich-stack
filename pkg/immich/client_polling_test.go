@@ -147,3 +147,72 @@ func TestFetchAssetsInWindowsDeduplicates(t *testing.T) {
 	assert.Equal(t, "a1", assets[0].ID)
 	assert.Equal(t, "a2", assets[1].ID)
 }
+
+func TestGetAssetOrNil(t *testing.T) {
+	handler := func(req *http.Request) (int, string) {
+		switch req.URL.Path {
+		case "/api/assets/restored-1":
+			return http.StatusOK, `{"id":"restored-1","originalFileName":"DSC_0001.JPG","isTrashed":false}`
+		case "/api/assets/deleted-404":
+			return http.StatusNotFound, `{"message":"Asset not found"}`
+		case "/api/assets/error-500":
+			return http.StatusInternalServerError, `{"message":"boom"}`
+		default:
+			return http.StatusNotFound, `{}`
+		}
+	}
+
+	client := &Client{
+		apiKey: "test",
+		apiURL: "http://test/api",
+		logger: newSilentLogger(),
+		client: &http.Client{Transport: &pathRouterMockTransport{handler: handler}},
+	}
+
+	t.Run("returns asset when found", func(t *testing.T) {
+		asset, err := client.GetAssetOrNil("restored-1")
+		require.NoError(t, err)
+		require.NotNil(t, asset)
+		assert.Equal(t, "restored-1", asset.ID)
+		assert.False(t, asset.IsTrashed)
+	})
+
+	t.Run("returns nil,nil on 404 permanent delete", func(t *testing.T) {
+		asset, err := client.GetAssetOrNil("deleted-404")
+		require.NoError(t, err)
+		assert.Nil(t, asset)
+	})
+
+	t.Run("propagates non-404 server errors", func(t *testing.T) {
+		asset, err := client.GetAssetOrNil("error-500")
+		require.Error(t, err)
+		assert.Nil(t, asset)
+	})
+}
+
+func TestEnrichAssetsWithStacksAuthoritativeMembers(t *testing.T) {
+	handler := func(req *http.Request) (int, string) {
+		switch {
+		case req.URL.Path == "/api/assets/a1":
+			return http.StatusOK, `{"id":"a1","stack":{"id":"s1","primaryAssetId":"a1"}}`
+		case req.URL.Path == "/api/stacks" && req.URL.RawQuery == "primaryAssetId=a1":
+			return http.StatusOK, `[{"id":"s1","primaryAssetId":"a1","assets":[{"id":"a1"},{"id":"a2"}]}]`
+		default:
+			return http.StatusOK, `[]`
+		}
+	}
+
+	client := &Client{
+		apiKey: "test",
+		apiURL: "http://test/api",
+		logger: newSilentLogger(),
+		client: &http.Client{Transport: &pathRouterMockTransport{handler: handler}},
+	}
+
+	// Only a1 is passed in, yet phase-2 /stacks?primaryAssetId=a1 populates full Assets=[a1, a2].
+	enriched := client.EnrichAssetsWithStacks([]utils.TAsset{{ID: "a1"}})
+	require.Len(t, enriched, 1)
+	require.NotNil(t, enriched[0].Stack)
+	assert.Equal(t, "s1", enriched[0].Stack.ID)
+	require.Len(t, enriched[0].Stack.Assets, 2)
+}
